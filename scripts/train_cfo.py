@@ -170,7 +170,7 @@ def main() -> None:
 
     # TODO: concatenate the bathymetry as a second channel
 
-    ocean_mask = jnp.asarray(ocean_mask, dtype=jnp.float32)
+    #ocean_mask = jnp.asarray(ocean_mask, dtype=jnp.float32)
     print("Starting training loop...")
     train_output = train_cfo(method, 
                             spline_loader, 

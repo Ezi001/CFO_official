@@ -48,12 +48,12 @@ python scripts/train_cfo.py \
     --dataset nordic \
     --model UNet2D \
     --dataset-path data/nordic/nordic_seas.h5 \
-    --epochs 5000\
+    --epochs 100\
     --batch-size 16 \
     --lr 1e-5 \
-    --eval-interval 500 \
+    --eval-interval 1 \
     --ckpt-prefix debug_run \
-    --no-eval
+    #--no-eval
 
 
 echo "===== TRAINING FINISHED ====="

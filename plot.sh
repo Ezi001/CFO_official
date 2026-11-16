@@ -23,6 +23,8 @@ echo "CUDA_VISIBLE_DEVICES: ${CUDA_VISIBLE_DEVICES:-unset}"
 module --force purge
 module load NRIS/GPU
 
+export http_proxy=http://10.63.2.48:3128/
+export https_proxy=http://10.63.2.48:3128/
 export PATH="/cluster/work/projects/nn8104k/esther_thesis/envs/jax_env/bin:$PATH"
 export PYTHONNOUSERSITE=1
 unset PYTHONPATH
@@ -36,23 +38,16 @@ nvidia-smi
 
 echo "===== PYTHON CHECK ====="
 python -c "
-import platform, jax
+import platform, jax, matplotlib
 print('JAX:', jax.__version__, jax.devices())
 print('Architecture:', platform.machine())
+print("matplotlib", matplotlib.__version__)
 "
 
 echo "===== START CFO TRAINING ====="
 date
 
-python scripts/evaluate_cfo.py \
-    --dataset nordic \
-    --model UNet2D \
-    --ckpt-dir checkpoints/best \
-    --ckpt-prefix debug_run \
-    --split test \
-    --solver RK4 \
-    --steps-per-segment 2 \
-    --save-pred pred.npy
+python plot.py
 
 echo "===== TRAINING FINISHED ====="
 date

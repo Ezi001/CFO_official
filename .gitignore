@@ -1,5 +1,6 @@
 # Python
-./logs
+logs/
+pred.npy
 __pycache__/
 *.py[cod]
 *.so

@@ -11,7 +11,27 @@ import numpy as np
 
 
 def linear_spline(X, time=None):
-    """Compute vectorized piecewise-linear spline coefficients."""
+    """Build piecewise-linear coefficients for a batch of trajectories.
+
+    Each interval is represented as ``x(tau) = a0 + tau * a1``, where
+    ``tau`` runs from 0 to 1 within the interval.
+
+    Args:
+        X: Trajectories with shape ``(B, T, ...)``; ``T`` must be at least 2.
+        time: Optional strictly increasing times with shape ``(B, T)``.
+
+    Returns:
+        If ``time`` is omitted, returns ``(coefficients, start_indices)``.
+        Coefficients have shape ``(B * (T - 1), 2, ...)`` and indices contain
+        the start-step index for each interval, repeated for each trajectory.
+        If ``time`` is supplied, returns
+        ``(coefficients, start_times, end_times)`` with the times flattened
+        across trajectories.
+
+    Raises:
+        ValueError: If ``X`` or ``time`` has an invalid shape, there are fewer
+            than two time points, or times are not strictly increasing.
+    """
     X = np.asarray(X)
     if X.ndim < 2:
         raise ValueError("Input X must have shape (B, T, ...), with T >= 2.")
@@ -38,7 +58,22 @@ def linear_spline(X, time=None):
 
 
 def estimate_derivatives(x: jnp.ndarray, time=None):
-    """Estimate first and second derivatives at spline knots."""
+    """Estimate first and second derivatives at every trajectory knot.
+
+    Interior derivatives use finite differences; endpoints use one-sided
+    formulas. For fewer than three points, JAX's gradient is applied once and
+    twice, regardless of ``time``. Without ``time``, samples are assumed
+    uniformly spaced over [0, 1].
+
+    Args:
+        x: One trajectory with shape ``(T, ...)``.
+        time: Optional sample times with shape ``(T,)``. For ``T >= 3``, the
+            finite differences account for nonuniform spacing.
+
+    Returns:
+        A pair ``(dx, ddx)`` containing the estimated first and second
+        derivatives, each with the same shape as ``x``.
+    """
     T = x.shape[0]
     if T < 3:
         return jnp.gradient(x, axis=0), jnp.gradient(jnp.gradient(x, axis=0), axis=0)
@@ -77,14 +112,44 @@ def estimate_derivatives(x: jnp.ndarray, time=None):
 
 
 def estimate_derivatives_high(x: jnp.ndarray, time=None):
-    """Higher-order derivative estimate for uniform-time data."""
+    """Estimate trajectory derivatives using the high-order derivative path.
+
+    When ``time`` is provided, delegates to the nonuniform-time derivative
+    estimator; otherwise uses its uniform-time formulas.
+
+    Args:
+        x: One trajectory with shape ``(T, ...)``.
+        time: Optional sample times with shape ``(T,)``.
+
+    Returns:
+        A pair of first and second derivative arrays, each matching ``x``'s
+        shape.
+    """
     if time is not None:
         return estimate_derivatives(x, time=time)
     return estimate_derivatives(x, time=None)
 
 
 def eval_spline_at_times(coefs, start_time, end_time, t):
-    """Evaluate piecewise quintic (or generic τ-polynomial) at query times."""
+    """Evaluate piecewise quintic spline coefficients at query times.
+
+    For each query, selects an interval, maps its time to normalized
+    coordinates ``tau`` in [0, 1], and evaluates the interval polynomial.
+
+    Args:
+        coefs: Coefficients with shape ``(N, 6, ...)``, ordered from the
+            constant term through the fifth-degree term.
+        start_time: Start time of each interval, shape ``(N,)``.
+        end_time: End time of each interval, shape ``(N,)``.
+        t: Scalar or array of query times. Array queries must be broadcastable
+            with the coefficient value dimensions.
+
+    Returns:
+        Spline values, with shape determined by broadcasting the query times
+        against the coefficient value dimensions. A scalar query returns one
+        value with shape ``coefs.shape[2:]``. Queries outside the interval
+        range are evaluated at the corresponding endpoint.
+    """
     coefs = np.asarray(coefs)
     st = np.asarray(start_time)
     en = np.asarray(end_time)
@@ -108,7 +173,29 @@ def eval_spline_at_times(coefs, start_time, end_time, t):
 
 
 def quintic_spline_onesample(x: jnp.ndarray, time=None, num_point=3):
-    """Compute quintic spline coefficients for one trajectory."""
+    """Compute quintic polynomial coefficients for one trajectory.
+
+    Coefficients describe each interval as a polynomial in its normalized
+    coordinate ``tau`` in [0, 1], matching the endpoint values, slopes, and
+    curvatures estimated at the knots.
+
+    Args:
+        x: One trajectory with shape ``(T, ...)``; ``T`` must be at least 2.
+        time: Optional knot times with shape ``(T,)``. Without it, knots are
+            assumed uniformly spaced over [0, 1].
+        num_point: Selects the derivative estimator: value 3 uses
+            :func:`estimate_derivatives`; other values use
+            :func:`estimate_derivatives_high`.
+
+    Returns:
+        Without ``time``, returns ``(coefficients, start_indices)`` with
+        coefficient shape ``(T - 1, 6, ...)``. With ``time``, returns
+        ``(coefficients, start_times, end_times)`` with start and end times
+        shaped ``(T - 1,)``.
+
+    Raises:
+        ValueError: If ``x`` has fewer than two time points.
+    """
     T = x.shape[0]
     if T < 2:
         raise ValueError("Need at least two points")
@@ -149,7 +236,20 @@ def quintic_spline_onesample(x: jnp.ndarray, time=None, num_point=3):
 
 @partial(jax.jit, static_argnames=("num_point",))
 def quintic_spline(X, time=None, num_point=3):
-    """Compute quintic spline coefficients for a batch of samples."""
+    """Compute quintic spline coefficients for a batch using JAX ``vmap``.
+
+    Args:
+        X: Batch of trajectories with shape ``(B, T, ...)``.
+        time: Optional per-trajectory knot times with shape ``(B, T)``.
+        num_point: Derivative-estimator selector passed to
+            :func:`quintic_spline_onesample`.
+
+    Returns:
+        Without ``time``, returns batched coefficients and start indices with
+        shapes ``(B, T - 1, 6, ...)`` and ``(B, T - 1)``. With ``time``,
+        returns coefficients with shape ``(B, T - 1, 6, ...)`` and start/end
+        times with shape ``(B, T - 1)``.
+    """
     spline_fn = partial(quintic_spline_onesample, num_point=num_point)
     if time is None:
         return jax.vmap(spline_fn, in_axes=0)(X)
@@ -157,7 +257,26 @@ def quintic_spline(X, time=None, num_point=3):
 
 
 def quintic_spline_batch(X, time=None, batch_size=64, num_point=3):
-    """NumPy wrapper for batched quintic spline computation."""
+    """Compute quintic coefficients in chunks and flatten the batch/interval axes.
+
+    This NumPy-facing wrapper divides the trajectories into chunks of at most
+    ``batch_size``, computes coefficients with :func:`quintic_spline`, and
+    concatenates the results. It is useful when processing the full dataset in
+    one JAX call would require too much memory.
+
+    Args:
+        X: Batch of trajectories with shape ``(B, T, ...)``.
+        time: Optional per-trajectory knot times with shape ``(B, T)``.
+        batch_size: Maximum number of trajectories processed per chunk.
+        num_point: Derivative-estimator selector passed to
+            :func:`quintic_spline`.
+
+    Returns:
+        Without ``time``, returns ``(coefficients, start_indices)`` with
+        shapes ``(B * (T - 1), 6, ...)`` and ``(B * (T - 1),)``. With
+        ``time``, returns ``(coefficients, start_times, end_times)`` with
+        corresponding flattened interval axes.
+    """
     num_samples = len(X)
     if time is None:
         all_coeffs, all_inds = [], []
