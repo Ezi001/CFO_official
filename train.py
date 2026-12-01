@@ -136,10 +136,13 @@ def _run_cfo_eval(
         rel_fro_value = relative_frobenius_error(target_eval, pred_eval)
         rmse_value = rmse(target_eval, pred_eval)
         rel_l2_value = relative_L2_error(target_eval, pred_eval)
+        rmse_pers = np.sqrt(np.nanmean((t-t[:,:1]) ** 2, axis=(0, 2, 3, 4)))
     else:
         rel_fro_value = masked_relative_frobenius_error(target_eval, pred_eval, ocean_mask)
         rmse_value = masked_rmse(target_eval, pred_eval, ocean_mask)
         rel_l2_value = masked_relative_L2_error(target_eval, pred_eval, ocean_mask)
+        t = np.where(ocean_mask[None, None, :, :, None] > 0, target_eval, np.nan)   
+        rmse_pers = np.sqrt(np.nanmean((t - t[:, :1]) ** 2, axis=(0, 2, 3, 4)))
 
     logger.log(
         {
@@ -147,6 +150,7 @@ def _run_cfo_eval(
             "eval/Relative_L2_Error": rel_l2_value,
             "eval/RMSE": rmse_value,
             "eval/Relative_Frobenius_Error": rel_fro_value,
+            "eval/rmse_pers": rmse_pers,
         },
         commit=False,
     )
@@ -161,6 +165,16 @@ def init_cfo_train_state(
     beta1: float = 0.9,
     beta2: float = 0.99,
 ) -> TrainState:
+    """
+    Inputs:
+        method: CFO method
+        seed
+        learning_rate: The learning rate of the CFO
+        beta1:
+        beta2:
+    Output:
+        The initialised CFO train state
+    """
     rng_key = jax.random.PRNGKey(seed)
     x = jnp.ones((1,) + tuple(method.input_shape), dtype=jnp.float32)
     t = jnp.ones((1,), dtype=jnp.float32)
@@ -180,6 +194,17 @@ def train_cfo(method,
                 eval_dataset: Optional[Tuple[np.ndarray, np.ndarray]] = None, 
                 ocean_mask=None,
                 ):
+    """
+    The training function
+    Inputs:
+        method:
+        spline_dataloader:
+        args:
+        eval_dataset:
+        ocean_mask:
+    Outputs:
+        The best values
+    """
     state = init_cfo_train_state(
         method,
         seed=args.random_seed,

@@ -17,7 +17,7 @@ PROJECT_ROOT = Path(__file__).resolve().parents[1]
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
-from utils.readers import load_dataset_splits
+from utils.readers import load_dataset_splits, load_static_variables
 from cfo import ContinuousFlowOperator
 from models.factory import build_model
 from train import CFOTrainArgs, train_cfo
@@ -50,6 +50,7 @@ def parse_args() -> argparse.Namespace:
     # data / model
     parser.add_argument("--dataset", type=str, default="lorenz", choices=["lorenz", "burgers", "dr", "swe", "nordic"])
     parser.add_argument("--dataset-path", type=str, default=None)
+    parser.add_argument("--use-condition", action="store_true", default=False, help="To include conditioning", )
     parser.add_argument("--model", type=str, default="SimpleMLP", choices=["UNet1D", "UNet2D", "FNO1d", "FNO2d", "DiT", "SimpleMLP"])
     parser.add_argument("--spline-type", type=str, default="quintic", choices=["linear", "quintic"])
     parser.add_argument("--spline-batch-size", type=int, default=32, help="Batch size used only for spline coefficient construction")
@@ -69,7 +70,7 @@ def parse_args() -> argparse.Namespace:
     return parser.parse_args()
 
 
-def _build_spline_dataset(train_data, spline_type: str, batch_size: int, spline_batch_size: int, epochs: int, seed: int, time=None):
+def _build_spline_dataset(train_data, spline_type: str, batch_size: int, spline_batch_size: int, epochs: int, seed: int, time=None, c=None):
     batch_n, traj_len = train_data.shape[:2]
     if time is None:
         time = np.broadcast_to(np.linspace(0.0, 1.0, traj_len, dtype=train_data.dtype), (batch_n, traj_len))
@@ -86,12 +87,13 @@ def _build_spline_dataset(train_data, spline_type: str, batch_size: int, spline_
         batch_size=batch_size,
         num_epochs=epochs,
         seed=seed,
+        c=condition,
     )
 
 def main() -> None:
     args = parse_args()
     set_global_seed(args.seed)
-    use_condition = False
+    use_condition = args.use_condition
     effective_lr = float(args.lr)
     effective_beta1 = float(args.beta1)
     effective_beta2 = float(args.beta2)
@@ -100,7 +102,10 @@ def main() -> None:
         print(args)
         return
 
-    splits = load_dataset_splits(args.dataset, file_path=args.dataset_path)
+    # loading the train, eval and test split of the nordic seas dataset
+    splits = load_dataset_splits(args.dataset, 
+                                file_path=args.dataset_path)
+
     train_data = splits["train"]
     eval_data = splits["eval"]
     test_data = splits["test"]
@@ -118,11 +123,17 @@ def main() -> None:
         if not np.all(np.isfinite(ocean_mask)) or np.any(ocean_mask < 0) or not np.any(ocean_mask > 0):
             raise ValueError("Nordic ocean mask must contain finite, nonnegative weights and valid cells.")
 
+    N = train_data.shape[0]
+    bathymetry = load_static_variables()["log_bathymetry"]
+    bathy = np.asarray(bathymetry, dtype=np.float32)[0]  # (H, W, 1)
+    condition = np.broadcast_to(bathy, (len(data), *bathy.shape))           # (N, H, W, 1)
+
+
     train_time = None
     if args.partial_train_ratio < 1.0:
         train_data, train_time = load_partial_data(train_data, ratio=args.partial_train_ratio, seed=args.seed)
 
-    input_shape = tuple(train_data.shape[2:])
+    input_shape = tuple(train_data.shape[2:]) # (H, W, 1)
     model = build_model(args.model, input_shape, use_condition=use_condition)
 
     task_desc = "partial snapshots" if args.partial_train_ratio < 1.0 else "full trajectories"
@@ -182,16 +193,20 @@ def main() -> None:
         best_ckpt_prefix=args.ckpt_prefix,
     ) 
 
-    eval_dataset = (eval_data[:, 0], eval_data)
+    eval_dataset = (eval_data[:, 0], 
+                    eval_data,
+                    condition)
 
-    # TODO: concatenate the bathymetry as a second channel
+    # TODO: add bathymetry as a condition
 
     print("Starting training loop...")
     train_output = train_cfo(method, 
                             spline_loader, 
                             train_args, 
                             eval_dataset=eval_dataset,
-                            ocean_mask=ocean_mask)
+                            ocean_mask=ocean_mask,
+                            condition=condition,
+                            )
 
     state_for_test = train_output["state"]
     if np.isfinite(train_output["best_l2_error"]):
@@ -204,6 +219,7 @@ def main() -> None:
         trajectory_points_num=test_data.shape[1],
         steps_per_segment=2,
         method="RK4",
+        condition=condition,
     )
     if ocean_mask is None:
         test_rmse = rmse(test_data, test_pred)

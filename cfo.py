@@ -16,6 +16,15 @@ class ContinuousFlowOperator:
 
     This class contains only CFO math/algorithm logic and stateless inference calls.
     State creation, optimization, training loops, and checkpointing are handled outside.
+    Inputs:
+        model: The backbone
+        input_shape: The shape (N, H, W, C)
+        gamma: the stochastic noise
+        spline_type: Quintic or linear
+        use_condition: If using conditioning
+        condition_shape: The shape of the conditioning
+    Outputs:
+        CFO model
     """
 
     def __init__(
@@ -41,12 +50,38 @@ class ContinuousFlowOperator:
 
     @staticmethod
     def _reshape_time_like(x: jnp.ndarray, spline_coef: jnp.ndarray) -> jnp.ndarray:
+        """
+        Inputs:
+            x:
+            spline_coef:
+        Outputs:
+            reshaped time
+        """
         return jnp.reshape(x, (x.shape[0],) + (1,) * (spline_coef.ndim - 2))
 
     def _model_apply(self, params, x, t, condition=None):
+        """
+        Inputs:
+            params:
+            x:
+            t:
+            condition:
+        Outputs:
+            Applied model
+        """
         return self.model.apply({'params': params}, x, t, condition)
 
     def sample_conditional_path(self, tau, spline_coef, eps, dt=None):
+        """
+        Creates a training state partway along the trajectory segment.
+        Inputs:
+            tau: normalised time
+            spline_coef: The coefficients of the spline
+            eps: Random noise
+            dt:
+        Outputs:
+            sampled path
+        """
         if dt is None:
             raise ValueError("`dt` must be provided to sample the conditional path.")
 
@@ -66,6 +101,15 @@ class ContinuousFlowOperator:
         return mu_t + gamma_t * eps
 
     def compute_targets(self, spline_coef: jnp.ndarray, tau: jnp.ndarray, dt: jnp.ndarray, eps: jnp.ndarray) -> jnp.ndarray:
+        """
+        Inputs:
+            spline_coef:
+            tau: normalised time
+            dt:
+            eps: Random noise
+        Outputs:
+            targets
+        """
         gamma_prime = self.gamma * (3.0 / dt) * (tau**2 * (1.0 - tau) ** 2 * (1.0 - 2.0 * tau))
         if self.spline_type == "linear":
             return (1 / dt) * spline_coef[:, 1] + gamma_prime * eps
@@ -78,6 +122,14 @@ class ContinuousFlowOperator:
         ) + gamma_prime * eps
 
     def loss_fn(self, params, batch, ocean_mask=None):
+        """
+        Inputs:
+            params:
+            batch:
+            ocean_mask:
+        Outputs:
+            MSE loss
+        """
         if self.use_condition:
             spline_coef, condition, t_start, t_end, delta_t, eps = batch
         else:
@@ -97,6 +149,18 @@ class ContinuousFlowOperator:
         return jnp.mean((outputs - targets) ** 2)
 
     def infer_at(self, state, x_at_s, s, t, steps=50, condition=None, method="RK4"):
+        """
+        Inputs:
+            state:
+            x_at_s: state at starting time s
+            s: starting time
+            t: ending time
+            steps: Sets how finely the interval is divided
+            condition:
+            method: Selects the numerical solver, RK4, Euler, Heun
+        Outputs:
+            x: the integrated value
+        """
         if method not in INTEGRATOR_STEP_FNS:
             raise ValueError("method must be 'Euler', 'Heun', or 'RK4'.")
 
@@ -112,6 +176,18 @@ class ContinuousFlowOperator:
         return x
     
     def uniform_inference(self, state, x_0, trajectory_points_num: int, steps_per_segment=2, condition=None, method="RK4"):
+        """
+        Rolls the model forward from initial state and returns predictions at evenly spaced times
+        Inputs:
+            state:
+            x_0: Initial state model starts forecasting from
+            trajectory_points_num: Number of states returned at normalised times.
+            steps_per_segment: Internal integration steps
+            condition: The conditioning
+            method: Integration method such as RK4, Euler or Heun
+        Outputs:
+            pred: The rollout predictions
+        """
         points_num = int(trajectory_points_num)
         segment_steps = max(int(steps_per_segment), 1)
         segment_dt = 1.0 / max(points_num - 1, 1)

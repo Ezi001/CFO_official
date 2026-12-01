@@ -4,6 +4,7 @@ matplotlib.use("Agg")
 
 import matplotlib.pyplot as plt
 import numpy as np
+import h5py
 
 from utils.data import select_data_split
 from utils.readers import load_dataset_splits
@@ -11,13 +12,19 @@ from utils.readers import load_dataset_splits
 dataset = "nordic"  # dr, swe, nordic, burgers, or lorenz
 split = "test"
 
+with h5py.File("data/nordic/nordic_seas.h5", "r") as f:
+    print("Bathymetry:", f["log_bathymetry/data"].shape)
+    ocean_mask = f["land_mask/data"]
+
 target = select_data_split(load_dataset_splits(dataset), split)
 pred = np.load("pred.npy")
 error = pred - target
 
 # One RMSE value per time step, averaged over samples and all state dimensions.
 axes = (0, *range(2, error.ndim))
-rmse_time = np.sqrt(np.mean(error**2, axis=axes))
+
+t = np.where(ocean_mask[None, None, :, :, None] > 0, target, np.nan)
+rmse_pers = np.sqrt(np.nanmean((t - t[:, :1]) ** 2, axis=(0, 2, 3, 4)))
 plt.figure()
 plt.plot(np.arange(len(rmse_time)), rmse_time)
 plt.xlabel("Time step")

@@ -75,7 +75,17 @@ def load_nordic(
     start_ind: int = 1,
     end_ind: int = 101,
 ) -> tuple[np.ndarray, np.ndarray]:
-    """Load Nordic Seas trajectories, excluding static root-level fields."""
+    """Load Nordic Seas trajectories, excluding static root-level fields.
+    Inputs:
+        file_path: The location of the h5 file.
+        training_ratio: The fraction of data used for training set
+        random_seed: 
+        start_ind: Which start index in time
+        end_ind: Which end index in time
+    Outputs:
+        train_data: 
+        test_data:
+    """
     dataset = []
     with h5py.File(file_path, "r") as f:
         trajectory_keys = sorted(
@@ -86,10 +96,6 @@ def load_nordic(
             group = f[key]
             if "data" in group:
                 dataset.append(np.asarray(group["data"], dtype=np.float32))
-        
-        # bathymetry = f["bathymetry/data"][()]
-        # land_mask = f["land_mask/data"][()]
-        # log_bathymetry = f["log_bathymetry/data"][()]
 
     if not dataset:
         raise ValueError(f"No numbered trajectory groups with a 'data' dataset found in '{file_path}'.")
@@ -111,8 +117,9 @@ def load_nordic(
     return train_data, test_data
 
 def load_static_variables(file_path: str = "data/nordic/nordic_seas.h5",
-):
-    dict = {}
+):  
+
+    dict= {}
     with h5py.File(file_path, "r") as f:      
         dict[bathymetry] = f["bathymetry/data"][()]
         dict[land_mask] = f["land_mask/data"][()]
