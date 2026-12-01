@@ -8,6 +8,7 @@ from flax import linen as nn
 from jax.experimental.ode import odeint
 
 from utils.integrators import INTEGRATOR_STEP_FNS
+from utils.metrics import masked_mse_loss
 
 
 class ContinuousFlowOperator:
@@ -76,7 +77,7 @@ class ContinuousFlowOperator:
             + 5 * spline_coef[:, 5] * tau**4
         ) + gamma_prime * eps
 
-    def loss_fn(self, params, batch):
+    def loss_fn(self, params, batch, ocean_mask=None):
         if self.use_condition:
             spline_coef, condition, t_start, t_end, delta_t, eps = batch
         else:
@@ -91,6 +92,8 @@ class ContinuousFlowOperator:
         x = self.sample_conditional_path(tau, spline_coef, eps, dt)
         outputs = self._model_apply(params, x, t_start + delta_t, condition)
         targets = self.compute_targets(spline_coef, tau, dt, eps)
+        if ocean_mask is not None:
+            return masked_mse_loss(outputs, targets, ocean_mask)
         return jnp.mean((outputs - targets) ** 2)
 
     def infer_at(self, state, x_at_s, s, t, steps=50, condition=None, method="RK4"):

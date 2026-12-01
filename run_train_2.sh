@@ -52,7 +52,7 @@ python scripts/train_cfo.py \
     --batch-size 16 \
     --lr 1e-5 \
     --eval-interval 1 \
-    --ckpt-prefix debug_run \
+    --ckpt-prefix nordic_unet2d_run_2 \
     #--no-eval
 
 

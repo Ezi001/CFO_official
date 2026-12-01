@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import h5py
 import os
 from pathlib import Path
 import sys
@@ -21,7 +22,14 @@ from cfo import ContinuousFlowOperator
 from models.factory import build_model
 from train import CFOTrainArgs, train_cfo
 from utils.data import build_dataloader, linear_spline, quintic_spline_batch, load_partial_data
-from utils.metrics import relative_L2_error, relative_frobenius_error, rmse
+from utils.metrics import (
+    masked_relative_L2_error,
+    masked_relative_frobenius_error,
+    masked_rmse,
+    relative_L2_error,
+    relative_frobenius_error,
+    rmse,
+)
 from utils.seed import set_global_seed
 
 
@@ -92,15 +100,23 @@ def main() -> None:
         print(args)
         return
 
-    # static_data = load_static_variables(args.dataset_path)
-    # ocean_mask = static_data["land_mask"]
-    # bathymetry = static_data["bathymetry"]
-    # log_bathymetry = static_data["log_bathymetry"]
-
     splits = load_dataset_splits(args.dataset, file_path=args.dataset_path)
     train_data = splits["train"]
     eval_data = splits["eval"]
     test_data = splits["test"]
+
+    ocean_mask = None
+    if args.dataset == "nordic":
+        mask_path = args.dataset_path or "data/nordic/nordic_seas.h5"
+        with h5py.File(mask_path, "r") as h5_file:
+            ocean_mask = np.asarray(h5_file["land_mask/data"][()], dtype=np.float32).squeeze()
+        if ocean_mask.ndim != 2 or ocean_mask.shape != tuple(train_data.shape[2:4]):
+            raise ValueError(
+                f"Ocean mask shape {ocean_mask.shape} does not match data grid "
+                f"{train_data.shape[2:4]}."
+            )
+        if not np.all(np.isfinite(ocean_mask)) or np.any(ocean_mask < 0) or not np.any(ocean_mask > 0):
+            raise ValueError("Nordic ocean mask must contain finite, nonnegative weights and valid cells.")
 
     train_time = None
     if args.partial_train_ratio < 1.0:
@@ -170,12 +186,12 @@ def main() -> None:
 
     # TODO: concatenate the bathymetry as a second channel
 
-    #ocean_mask = jnp.asarray(ocean_mask, dtype=jnp.float32)
     print("Starting training loop...")
     train_output = train_cfo(method, 
                             spline_loader, 
                             train_args, 
-                            eval_dataset=eval_dataset)
+                            eval_dataset=eval_dataset,
+                            ocean_mask=ocean_mask)
 
     state_for_test = train_output["state"]
     if np.isfinite(train_output["best_l2_error"]):
@@ -189,9 +205,14 @@ def main() -> None:
         steps_per_segment=2,
         method="RK4",
     )
-    test_rmse = rmse(test_data, test_pred)
-    test_rel_l2 = relative_L2_error(test_data, test_pred)
-    test_rel_fro = relative_frobenius_error(test_data, test_pred)
+    if ocean_mask is None:
+        test_rmse = rmse(test_data, test_pred)
+        test_rel_l2 = relative_L2_error(test_data, test_pred)
+        test_rel_fro = relative_frobenius_error(test_data, test_pred)
+    else:
+        test_rmse = masked_rmse(test_data, test_pred, ocean_mask)
+        test_rel_l2 = masked_relative_L2_error(test_data, test_pred, ocean_mask)
+        test_rel_fro = masked_relative_frobenius_error(test_data, test_pred, ocean_mask)
 
     best_epoch = train_output["best_epoch"]
     best_rel_l2 = train_output["best_l2_error"]

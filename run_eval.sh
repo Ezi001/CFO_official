@@ -48,7 +48,7 @@ python scripts/evaluate_cfo.py \
     --dataset nordic \
     --model UNet2D \
     --ckpt-dir checkpoints/best \
-    --ckpt-prefix debug_run \
+    --ckpt-prefix nordic_unet2d_run_2 \
     --split test \
     --solver RK4 \
     --steps-per-segment 2 \

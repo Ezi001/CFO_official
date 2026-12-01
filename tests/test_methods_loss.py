@@ -30,6 +30,14 @@ def test_cfo_loss_fn_smoke():
     assert jnp.isfinite(loss)
     assert float(loss) >= 0.0
 
+    masked_loss = method.loss_fn(
+        state.params,
+        (spline_coef, t_start, t_end, delta_t, eps),
+        ocean_mask=jnp.array([[1.0, 0.0, 1.0]], dtype=jnp.float32),
+    )
+    assert jnp.isfinite(masked_loss)
+    assert float(masked_loss) >= 0.0
+
 
 def test_ar_loss_fn_smoke():
     model = SimpleMLP(output_dim=3)

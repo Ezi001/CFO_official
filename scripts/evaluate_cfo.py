@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import h5py
 import os
 from pathlib import Path
 import sys
@@ -22,7 +23,14 @@ from utils.readers import load_dataset_splits
 from train import init_cfo_train_state
 from utils.checkpoints import load_train_state
 from utils.data import select_data_split
-from utils.metrics import relative_frobenius_error, relative_L2_error, rmse
+from utils.metrics import (
+    masked_relative_L2_error,
+    masked_relative_frobenius_error,
+    masked_rmse,
+    relative_frobenius_error,
+    relative_L2_error,
+    rmse,
+)
 
 
 def parse_args() -> argparse.Namespace:
@@ -100,6 +108,19 @@ def main() -> None:
     args = parse_args()
 
     target = _load_target(args)
+    ocean_mask = None
+    if args.dataset == "nordic":
+        mask_path = args.dataset_path or "data/nordic/nordic_seas.h5"
+        with h5py.File(mask_path, "r") as h5_file:
+            ocean_mask = np.asarray(h5_file["land_mask/data"][()], dtype=np.float32).squeeze()
+        if ocean_mask.ndim != 2 or ocean_mask.shape != tuple(target.shape[2:4]):
+            raise ValueError(
+                f"Ocean mask shape {ocean_mask.shape} does not match data grid "
+                f"{target.shape[2:4]}."
+            )
+        if not np.all(np.isfinite(ocean_mask)) or np.any(ocean_mask < 0) or not np.any(ocean_mask > 0):
+            raise ValueError("Nordic ocean mask must contain finite, nonnegative weights and valid cells.")
+
     print(np.shape(target)[0])
     method, state, ckpt_dir = _restore_state(args, target)
 
@@ -121,9 +142,17 @@ def main() -> None:
     print(f"Target source: dataset={args.dataset} split={args.split}")
     print(f"Inference: solver={args.solver} steps_per_segment={args.steps_per_segment}")
     print(f"Checkpoint: dir={ckpt_dir} prefix={args.ckpt_prefix} step={ckpt_step_desc}")
-    print(f"Relative L2: {relative_L2_error(target, pred):.6f}")
-    print(f"RMSE: {rmse(target, pred):.6f}")
-    print(f"Relative Frobenius: {relative_frobenius_error(target, pred):.6f}")
+    if ocean_mask is None:
+        rel_l2 = relative_L2_error(target, pred)
+        pred_rmse = rmse(target, pred)
+        rel_fro = relative_frobenius_error(target, pred)
+    else:
+        rel_l2 = masked_relative_L2_error(target, pred, ocean_mask)
+        pred_rmse = masked_rmse(target, pred, ocean_mask)
+        rel_fro = masked_relative_frobenius_error(target, pred, ocean_mask)
+    print(f"Relative L2: {rel_l2:.6f}")
+    print(f"RMSE: {pred_rmse:.6f}")
+    print(f"Relative Frobenius: {rel_fro:.6f}")
     if args.save_pred:
         print(f"Saved prediction array: {Path(args.save_pred).resolve()}")
 

@@ -18,7 +18,14 @@ import time
 from utils.data import prepare_tf_data, prefetch_to_device
 from utils.checkpoints import save_train_state
 from utils.logging import ExperimentLogger
-from utils.metrics import relative_L2_error, relative_frobenius_error, rmse
+from utils.metrics import (
+    masked_relative_L2_error,
+    masked_relative_frobenius_error,
+    masked_rmse,
+    relative_L2_error,
+    relative_frobenius_error,
+    rmse,
+)
 
 
 
@@ -69,8 +76,7 @@ class ARTrainArgs:
 def _prepare_cfo_train_batch(method, 
                             raw_batch, 
                             time_key, 
-                            noise_key, 
-                            #ocean_mask
+                            noise_key,
     ):
     if method.use_condition:
         spline_coef, t_start, t_end, condition, *_ = raw_batch
@@ -94,19 +100,24 @@ def _prepare_cfo_train_batch(method,
                 t_start, 
                 t_end, 
                 delta_t, 
-                eps, 
-                #ocean_mask
+                eps,
                 )
     return (spline_coef, 
             t_start, 
             t_end, 
             delta_t, 
-            eps, 
-            #ocean_mask
+            eps,
             )
 
 
-def _run_cfo_eval(method, state, epoch: int, eval_dataset, logger: ExperimentLogger):
+def _run_cfo_eval(
+    method,
+    state,
+    epoch: int,
+    eval_dataset,
+    logger: ExperimentLogger,
+    ocean_mask=None,
+):
     if method.use_condition:
         x0_eval, target_eval, condition_eval = eval_dataset
     else:
@@ -121,9 +132,14 @@ def _run_cfo_eval(method, state, epoch: int, eval_dataset, logger: ExperimentLog
         condition=condition_eval,
         method="RK4",
     )
-    rel_fro_value = relative_frobenius_error(target_eval, pred_eval)
-    rmse_value = rmse(target_eval, pred_eval)
-    rel_l2_value = relative_L2_error(target_eval, pred_eval)
+    if ocean_mask is None:
+        rel_fro_value = relative_frobenius_error(target_eval, pred_eval)
+        rmse_value = rmse(target_eval, pred_eval)
+        rel_l2_value = relative_L2_error(target_eval, pred_eval)
+    else:
+        rel_fro_value = masked_relative_frobenius_error(target_eval, pred_eval, ocean_mask)
+        rmse_value = masked_rmse(target_eval, pred_eval, ocean_mask)
+        rel_l2_value = masked_relative_L2_error(target_eval, pred_eval, ocean_mask)
 
     logger.log(
         {
@@ -162,7 +178,7 @@ def train_cfo(method,
                 spline_dataloader, 
                 args: CFOTrainArgs, 
                 eval_dataset: Optional[Tuple[np.ndarray, np.ndarray]] = None, 
-                #ocean_mask
+                ocean_mask=None,
                 ):
     state = init_cfo_train_state(
         method,
@@ -174,7 +190,9 @@ def train_cfo(method,
     loss_fn = method.loss_fn
 
     def cfo_train_step(state: TrainState, batch):
-        loss, grads = value_and_grad(loss_fn)(state.params, batch)
+        loss, grads = value_and_grad(
+            lambda params: loss_fn(params, batch, ocean_mask=ocean_mask)
+        )(state.params)
         state = state.apply_gradients(grads=grads)
         return loss, state
 
@@ -204,8 +222,7 @@ def train_cfo(method,
         batch = _prepare_cfo_train_batch(method, 
                                         next(data), 
                                         time_key, 
-                                        noise_key, 
-                                        #ocean_mask
+                                        noise_key,
                                         )
         loss, state = step_jit(state, batch)
 
@@ -216,7 +233,14 @@ def train_cfo(method,
         )
 
         if args.do_eval and (epoch % args.eval_interval == 0) and epoch > 0 and eval_dataset is not None:
-            rel_l2_value, rmse_value, rel_fro_value = _run_cfo_eval(method, state, epoch, eval_dataset, logger)
+            rel_l2_value, rmse_value, rel_fro_value = _run_cfo_eval(
+                method,
+                state,
+                epoch,
+                eval_dataset,
+                logger,
+                ocean_mask=ocean_mask,
+            )
 
             should_save_running_interval = should_save_running_interval or (args.running_ckpt_dir is not None)
             if rel_l2_value < best_l2_error:
